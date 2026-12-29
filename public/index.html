@@ -1,0 +1,112 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Draftshare</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/quill@2.0.3/dist/quill.snow.css">
+<style>
+:root{--ink:#182b3a;--accent:#1f5f8b;--desk:#e6ecf1;--line:#cbd6df}
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.5 system-ui,sans-serif;background:var(--desk);color:var(--ink);display:flex;flex-wrap:wrap;min-height:100vh}
+nav{flex:1 1 240px;max-width:300px;padding:20px;background:#f6f8fa;border-right:1px solid var(--line)}
+main{flex:999 1 340px;min-width:0;padding:20px}
+h1{font-size:22px;margin:0 0 16px}h2{font-size:13px;color:#526777;margin:22px 0 6px}
+button,select,input{font:inherit;color:inherit;padding:7px 12px;border:1px solid var(--line);border-radius:6px;background:#fff}
+button{cursor:pointer}button:hover{border-color:var(--accent)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#new,#save{background:var(--accent);border-color:var(--accent);color:#fff}
+#file{width:100%;margin-top:4px}
+#list button{display:block;width:100%;text-align:left;border-color:transparent;background:none;overflow-wrap:anywhere}
+#list button[aria-current=true]{background:#dbe8f2;font-weight:600}
+#status,#doc{max-width:816px;margin-left:auto;margin-right:auto}
+#title{width:100%;font-size:26px;font-weight:600}
+.ql-toolbar.ql-snow{position:sticky;top:0;z-index:2;background:#fff;border:1px solid var(--line);border-radius:8px;padding:10px}
+.ql-toolbar.ql-snow button{width:34px;height:30px;border:0}
+.ql-toolbar button.ql-active,.ql-toolbar button:hover{background:#dbe8f2}
+.ql-container.ql-snow{border:0;margin-top:14px;background:#fff;box-shadow:0 1px 4px #182b3a26}
+.ql-editor{min-height:70vh;padding:clamp(20px,7vw,72px);font:17px/1.7 Georgia,serif}
+.ql-editor h1{font-size:2em;margin:.6em 0 .3em}.ql-editor h2{font-size:1.5em;color:inherit;margin:.6em 0 .3em}.ql-editor h3{font-size:1.2em;margin:.6em 0 .3em}
+@media(max-width:620px){nav{max-width:none;border-right:0}}
+</style>
+<nav><h1>Draftshare</h1>
+<label>Signed in as <select id="user"></select></label>
+<p><button id="new">New document</button></p>
+<label>Import .txt or .md (max 200 KB)<input id="file" type="file" accept=".txt,.md"></label>
+<div id="list"></div></nav>
+<main><p id="status" role="status">Create or open a document.</p>
+<div id="doc" hidden><input id="title" maxlength="120" aria-label="Document title">
+<p><button id="save">Save</button> <span id="access"></span> <span id="sharing"><select id="other" aria-label="Share with"></select> <button id="share">Share</button></span></p>
+<div id="editor"></div></div></main>
+<script src="https://cdn.jsdelivr.net/npm/quill@2.0.3/dist/quill.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const quill = new Quill('#editor', { theme: 'snow', formats: ['bold','italic','underline','header','list'],
+  modules: { toolbar: [[{header:[1,2,3,false]}], ['bold','italic','underline'], [{list:'ordered'},{list:'bullet'}]] } });
+let users = [], current = null, dirty = false;
+const say = t => $('status').textContent = t;
+async function api(path, method = 'GET', body) {
+  const r = await fetch('/api' + path, { method, headers: { 'x-user': $('user').value, 'content-type': 'application/json' },
+    body: body && JSON.stringify(body) });
+  const data = await r.json();
+  if (!r.ok) throw new Error(data.error);
+  return data;
+}
+const run = fn => async e => { try { await fn(e); } catch (err) { say(err.message); } };
+const leave = () => !dirty || confirm('Discard unsaved changes?');
+const mark = () => { dirty = true; say('Unsaved changes'); };
+function close() { current = null; dirty = false; $('doc').hidden = true; }
+async function refresh() {
+  const docs = await api('/docs');
+  $('list').replaceChildren();
+  for (const [label, mine] of [['Owned by me', true], ['Shared with me', false]]) {
+    const h = document.createElement('h2'); h.textContent = label; $('list').append(h);
+    const group = docs.filter(d => (d.owner === $('user').value) === mine);
+    if (!group.length) $('list').append('None yet');
+    for (const d of group) {
+      const b = document.createElement('button');
+      b.textContent = mine ? d.title : `${d.title} (from ${d.owner})`;
+      b.setAttribute('aria-current', d.id === current?.id);
+      b.onclick = run(async () => { if (leave()) await open(d.id); });
+      $('list').append(b);
+    }
+  }
+}
+function access(d) {
+  const mine = d.owner === $('user').value;
+  $('sharing').hidden = !mine;
+  $('access').textContent = mine ? `You own this. Shared with: ${d.sharedWith.join(', ') || 'nobody'}` : `Shared by ${d.owner}. You can edit.`;
+  $('other').replaceChildren(...users.filter(u => u !== d.owner).map(u => new Option(u)));
+}
+async function open(id) {
+  current = await api('/docs/' + id);
+  $('title').value = current.title; quill.setContents(current.content, 'silent'); quill.history.clear();
+  dirty = false; $('doc').hidden = false; access(current); say('Opened'); await refresh();
+}
+async function create(body) { if (!leave()) return; const d = await api('/docs', 'POST', body); await open(d.id); }
+async function save() {
+  const sent = JSON.stringify([$('title').value, quill.getContents()]);
+  const r = await api('/docs/' + current.id, 'PUT', { title: $('title').value, content: quill.getContents(), version: current.version });
+  current.version = r.version;
+  dirty = sent !== JSON.stringify([$('title').value, quill.getContents()]);
+  say(dirty ? 'Unsaved changes' : 'Saved'); await refresh();
+}
+quill.on('text-change', (a, b, source) => source === 'user' && mark());
+$('title').oninput = mark;
+$('save').onclick = run(save);
+$('new').onclick = run(() => create({}));
+$('share').onclick = run(async () => { const d = await api(`/docs/${current.id}/share`, 'POST', { user: $('other').value }); access(d); say('Shared'); });
+$('file').onchange = run(async () => {
+  const f = $('file').files[0]; $('file').value = '';
+  if (!f) return;
+  if (!/\.(txt|md)$/i.test(f.name) || f.size > 200000) throw new Error('Use a .txt or .md file under 200 KB.');
+  const text = await f.text();
+  const content = /\.md$/i.test(f.name) ? quill.clipboard.convert({ html: marked.parse(text) }) : { ops: [{ insert: text + '\n' }] };
+  await create({ title: f.name.replace(/\.\w+$/, '').slice(0, 120) || 'Imported', content: { ops: content.ops } });
+});
+let previous;
+$('user').onchange = run(async () => {
+  if (!leave()) return $('user').value = previous;
+  previous = $('user').value; close(); say('Create or open a document.'); await refresh();
+});
+onbeforeunload = e => { if (dirty) e.preventDefault(); };
+onkeydown = e => { if ((e.ctrlKey || e.metaKey) && e.key === 's' && current) { e.preventDefault(); run(save)(); } };
+run(async () => { users = await (await fetch('/api/users')).json(); $('user').append(...users.map(u => new Option(u))); previous = users[0]; await refresh(); })();
+</script>

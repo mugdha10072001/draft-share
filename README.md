@@ -19,7 +19,3 @@ Use the Dockerfile on any container host. Set `DB_PATH` to a file on a persisten
 Import: .txt and .md only, up to 200 KB; only supported formatting is kept (no links, images, tables).
 The editor and Markdown parser load from jsDelivr.
 
-## Incomplete
-
-Mocked auth (not secure), no unshare, delete, roles or live co-editing.
-With 2-4 more hours: real login, unshare and view-only role, autosave, .docx import, browser tests.
